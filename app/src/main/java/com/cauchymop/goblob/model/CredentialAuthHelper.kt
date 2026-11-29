@@ -63,7 +63,7 @@ class CredentialAuthHelper @Inject constructor() {
                 onError.accept(e)
             }
         } else {
-            onError.accept(IllegalStateException("Unexpected credential type"))
+            onError.accept(IllegalStateException("Unexpected credential type: " + credential.type))
         }
     }
 }

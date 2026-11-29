@@ -57,4 +57,84 @@ class LobbyClientTest {
 
         job.cancel()
     }
+
+    @Test
+    fun `error routes login error to onAuthError with prefix stripped`() {
+        val lobbyClient = LobbyClient("uuid", "app", "version")
+        val authErrors = mutableListOf<String>()
+        val serverErrors = mutableListOf<String>()
+
+        lobbyClient.addListener(object : LobbyClientListener {
+            override fun onAddOrUpdateLobbyGame(game: Game) {}
+            override fun onLobbyGameDataChanged(gameId: Int, gameDataBytes: ByteArray?) {}
+            override fun onLoggedIn(userName: String) {}
+            override fun onAuthError(message: String) { authErrors.add(message) }
+            override fun onServerError(message: String) { serverErrors.add(message) }
+        })
+
+        lobbyClient.error("login error: Invalid credentials")
+
+        assertEquals(listOf("Invalid credentials"), authErrors)
+        assertEquals(emptyList<String>(), serverErrors)
+    }
+
+    @Test
+    fun `error routes server error to onServerError with prefix stripped`() {
+        val lobbyClient = LobbyClient("uuid", "app", "version")
+        val authErrors = mutableListOf<String>()
+        val serverErrors = mutableListOf<String>()
+
+        lobbyClient.addListener(object : LobbyClientListener {
+            override fun onAddOrUpdateLobbyGame(game: Game) {}
+            override fun onLobbyGameDataChanged(gameId: Int, gameDataBytes: ByteArray?) {}
+            override fun onLoggedIn(userName: String) {}
+            override fun onAuthError(message: String) { authErrors.add(message) }
+            override fun onServerError(message: String) { serverErrors.add(message) }
+        })
+
+        lobbyClient.error("server error: Invalid move")
+
+        assertEquals(emptyList<String>(), authErrors)
+        assertEquals(listOf("Invalid move"), serverErrors)
+    }
+
+    @Test
+    fun `error routes server error containing already in the database to onAuthError`() {
+        val lobbyClient = LobbyClient("uuid", "app", "version")
+        val authErrors = mutableListOf<String>()
+        val serverErrors = mutableListOf<String>()
+
+        lobbyClient.addListener(object : LobbyClientListener {
+            override fun onAddOrUpdateLobbyGame(game: Game) {}
+            override fun onLobbyGameDataChanged(gameId: Int, gameDataBytes: ByteArray?) {}
+            override fun onLoggedIn(userName: String) {}
+            override fun onAuthError(message: String) { authErrors.add(message) }
+            override fun onServerError(message: String) { serverErrors.add(message) }
+        })
+
+        lobbyClient.error("server error: user is already in the database")
+
+        assertEquals(listOf("user is already in the database"), authErrors)
+        assertEquals(emptyList<String>(), serverErrors)
+    }
+
+    @Test
+    fun `error does not treat server error mentioning database as auth error unless account collision`() {
+        val lobbyClient = LobbyClient("uuid", "app", "version")
+        val authErrors = mutableListOf<String>()
+        val serverErrors = mutableListOf<String>()
+
+        lobbyClient.addListener(object : LobbyClientListener {
+            override fun onAddOrUpdateLobbyGame(game: Game) {}
+            override fun onLobbyGameDataChanged(gameId: Int, gameDataBytes: ByteArray?) {}
+            override fun onLoggedIn(userName: String) {}
+            override fun onAuthError(message: String) { authErrors.add(message) }
+            override fun onServerError(message: String) { serverErrors.add(message) }
+        })
+
+        lobbyClient.error("server error: Database connection timed out")
+
+        assertEquals(emptyList<String>(), authErrors)
+        assertEquals(listOf("Database connection timed out"), serverErrors)
+    }
 }

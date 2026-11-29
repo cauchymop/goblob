@@ -536,7 +536,14 @@ public class MainActivity extends AppCompatActivity
     @Override
     public void onServerError(String message) {
         runOnUiThread(() -> {
-            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
+            if (currentDialog != null && currentDialog.isShowing()) {
+                currentDialog.dismiss();
+            }
+            currentDialog = new AlertDialog.Builder(this)
+                    .setTitle(R.string.server_error)
+                    .setMessage(message)
+                    .setNeutralButton(android.R.string.ok, null)
+                    .show();
         });
     }
 

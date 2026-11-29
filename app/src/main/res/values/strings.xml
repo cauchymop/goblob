@@ -84,5 +84,6 @@
   <string name="save">Save</string>
   <string name="login_success">Logged in as %1$s</string>
   <string name="auth_error">Authentication error: %1$s</string>
+  <string name="server_error">Server Error</string>
   <string name="web_client_id" translatable="false">783159960229-3ssrlemm017ak0qrlpv83rvjjud1mn2b.apps.googleusercontent.com</string>
 </resources>

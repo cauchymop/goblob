@@ -14,6 +14,10 @@ import net.yura.lobby.model.GameType
 import net.yura.lobby.model.Player
 import java.util.concurrent.ConcurrentHashMap
 
+private const val PREFIX_LOGIN_ERROR = "login error:"
+private const val PREFIX_SERVER_ERROR = "server error:"
+private const val ERROR_ALREADY_IN_DB = "already in the database"
+
 @OptIn(FlowPreview::class)
 class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient {
 
@@ -117,11 +121,33 @@ class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient 
     }
 
     override fun error(msg: String) {
-        println("OLIVIER: error: $msg")
-        if (msg.contains("login error", ignoreCase = true) || msg.contains("database", ignoreCase = true)) {
-            listeners.forEach { it.onAuthError(msg) }
-        } else {
-            listeners.forEach { it.onServerError(msg) }
+        // LobbyCom funnels both COMMAND_LOGIN_ERROR ("login error: ...") and
+        // COMMAND_SERVER_ERROR ("server error: ...") into this single method.
+        // We strip the prefix and route login errors and account collisions to onAuthError,
+        // and general errors to onServerError.
+        val trimmed = msg.trim()
+        val lower = trimmed.lowercase()
+
+        when {
+            lower.startsWith(PREFIX_LOGIN_ERROR) -> {
+                val detail = trimmed.substring(PREFIX_LOGIN_ERROR.length).trim()
+                listeners.forEach { it.onAuthError(detail.ifEmpty { trimmed }) }
+            }
+            lower.startsWith(PREFIX_SERVER_ERROR) -> {
+                val detail = trimmed.substring(PREFIX_SERVER_ERROR.length).trim()
+                if (detail.contains(ERROR_ALREADY_IN_DB, ignoreCase = true)) {
+                    listeners.forEach { it.onAuthError(detail) }
+                } else {
+                    listeners.forEach { it.onServerError(detail.ifEmpty { trimmed }) }
+                }
+            }
+            else -> {
+                if (lower.contains(ERROR_ALREADY_IN_DB)) {
+                    listeners.forEach { it.onAuthError(trimmed) }
+                } else {
+                    listeners.forEach { it.onServerError(trimmed) }
+                }
+            }
         }
     }
 
