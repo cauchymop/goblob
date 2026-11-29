@@ -59,6 +59,23 @@ class LobbyClientTest {
     }
 
     @Test
+    fun `removeGame notifies listeners with gameId`() {
+        val lobbyClient = LobbyClient("uuid", "app", "version")
+        val removedGameIds = mutableListOf<Int>()
+
+        lobbyClient.addListener(object : LobbyClientListener {
+            override fun onAddOrUpdateLobbyGame(game: Game) {}
+            override fun onRemoveLobbyGame(gameId: Int) { removedGameIds.add(gameId) }
+            override fun onLobbyGameDataChanged(gameId: Int, gameDataBytes: ByteArray?) {}
+            override fun onLoggedIn(userName: String) {}
+        })
+
+        lobbyClient.removeGame(42)
+
+        assertEquals(listOf(42), removedGameIds)
+    }
+
+    @Test
     fun `error routes login error to onAuthError with prefix stripped`() {
         val lobbyClient = LobbyClient("uuid", "app", "version")
         val authErrors = mutableListOf<String>()
@@ -99,7 +116,7 @@ class LobbyClientTest {
     }
 
     @Test
-    fun `error routes server error containing already in the database to onAuthError`() {
+    fun `error routes login error containing already in the database to onAuthError`() {
         val lobbyClient = LobbyClient("uuid", "app", "version")
         val authErrors = mutableListOf<String>()
         val serverErrors = mutableListOf<String>()
@@ -112,14 +129,14 @@ class LobbyClientTest {
             override fun onServerError(message: String) { serverErrors.add(message) }
         })
 
-        lobbyClient.error("server error: user is already in the database")
+        lobbyClient.error("login error: user is already in the database")
 
         assertEquals(listOf("user is already in the database"), authErrors)
         assertEquals(emptyList<String>(), serverErrors)
     }
 
     @Test
-    fun `error does not treat server error mentioning database as auth error unless account collision`() {
+    fun `error routes unexpected error format to onServerError`() {
         val lobbyClient = LobbyClient("uuid", "app", "version")
         val authErrors = mutableListOf<String>()
         val serverErrors = mutableListOf<String>()
@@ -132,9 +149,9 @@ class LobbyClientTest {
             override fun onServerError(message: String) { serverErrors.add(message) }
         })
 
-        lobbyClient.error("server error: Database connection timed out")
+        lobbyClient.error("Connection dropped unexpectedly")
 
         assertEquals(emptyList<String>(), authErrors)
-        assertEquals(listOf("Database connection timed out"), serverErrors)
+        assertEquals(listOf("Connection dropped unexpectedly"), serverErrors)
     }
 }

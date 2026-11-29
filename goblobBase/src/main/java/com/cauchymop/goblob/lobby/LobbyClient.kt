@@ -16,7 +16,6 @@ import java.util.concurrent.ConcurrentHashMap
 
 private const val PREFIX_LOGIN_ERROR = "login error:"
 private const val PREFIX_SERVER_ERROR = "server error:"
-private const val ERROR_ALREADY_IN_DB = "already in the database"
 
 @OptIn(FlowPreview::class)
 class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient {
@@ -123,8 +122,7 @@ class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient 
     override fun error(msg: String) {
         // LobbyCom funnels both COMMAND_LOGIN_ERROR ("login error: ...") and
         // COMMAND_SERVER_ERROR ("server error: ...") into this single method.
-        // We strip the prefix and route login errors and account collisions to onAuthError,
-        // and general errors to onServerError.
+        // We strip the prefix and route login errors to onAuthError, and general errors to onServerError.
         val trimmed = msg.trim()
         val lower = trimmed.lowercase()
 
@@ -135,18 +133,10 @@ class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient 
             }
             lower.startsWith(PREFIX_SERVER_ERROR) -> {
                 val detail = trimmed.substring(PREFIX_SERVER_ERROR.length).trim()
-                if (detail.contains(ERROR_ALREADY_IN_DB, ignoreCase = true)) {
-                    listeners.forEach { it.onAuthError(detail) }
-                } else {
-                    listeners.forEach { it.onServerError(detail.ifEmpty { trimmed }) }
-                }
+                listeners.forEach { it.onServerError(detail.ifEmpty { trimmed }) }
             }
             else -> {
-                if (lower.contains(ERROR_ALREADY_IN_DB)) {
-                    listeners.forEach { it.onAuthError(trimmed) }
-                } else {
-                    listeners.forEach { it.onServerError(trimmed) }
-                }
+                listeners.forEach { it.onServerError(trimmed) }
             }
         }
     }
@@ -182,6 +172,9 @@ class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient 
         println("removeGame $gameId")
         games.remove(gameId)
         _gamesFlow.tryEmit(Unit)
+        listeners.forEach {
+            it.onRemoveLobbyGame(gameId)
+        }
     }
 
     override fun gameStarted(p0: Int) {
@@ -242,6 +235,7 @@ class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient 
 
 interface LobbyClientListener {
     fun onAddOrUpdateLobbyGame(game: Game)
+    fun onRemoveLobbyGame(gameId: Int) {}
     fun onLobbyGameDataChanged(gameId: Int, gameDataBytes: ByteArray?)
     fun onGameTypeReceived() {}
     fun onConnected() {}

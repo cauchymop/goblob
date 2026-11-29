@@ -28,6 +28,7 @@ abstract class GameRepository(
     var currentMatchId: String = NO_MATCH_ID
         private set
     var pendingMatchId: String? = null
+    private var openedLobbyGameId: Int? = null
 
     protected val gameListlisteners = Lists.newArrayList<GameListListener>()
     private val gameChangelisteners = Lists.newArrayList<GameChangeListener>()
@@ -123,45 +124,78 @@ abstract class GameRepository(
 
     fun clearCache() {
         log("clearCache")
+        lobbyGamesById.clear()
+        closeCurrentLobbyGame()
         gameCache.clearGames()
         forceCacheRefresh()
+        selectGame(NO_MATCH_ID)
+        fireGameListChanged()
+    }
+
+    private fun openLobbyGame(gameId: Int) {
+        if (openedLobbyGameId == gameId) {
+            return
+        }
+        val game = lobbyGamesById[gameId]
+        val myPlayerName = getLobbyClient().myPlayerName()
+        if (game != null) {
+            val state = game.getState(myPlayerName)
+            if (state != Game.STATE_CAN_PLAY && state != Game.STATE_CAN_WATCH) {
+                log("openLobbyGame: game $gameId is not running yet (state=$state), skipping openGame")
+                return
+            }
+        }
+        closeCurrentLobbyGame()
+        openedLobbyGameId = gameId
+        getLobbyClient().openGame(gameId)
+    }
+
+    private fun closeCurrentLobbyGame() {
+        openedLobbyGameId?.let {
+            getLobbyClient().closeGame(it)
+            openedLobbyGameId = null
+        }
     }
 
     fun leaveGame(matchId: String) {
         log("leaveGame $matchId")
-        matchId.toIntOrNull()?.let {
+        val lobbyGameId = matchId.toIntOrNull()
+        lobbyGameId?.let {
             getLobbyClient().leaveGame(it)
+            lobbyGamesById.remove(it)
         }
+        closeCurrentLobbyGame()
         removeFromCache(matchId)
         selectGame(NO_MATCH_ID)
+        fireGameListChanged()
     }
 
     fun selectGame(matchId: String) {
         log("selectGame matchId = $matchId")
-        if (currentMatchId == matchId) {
+        val targetLobbyGameId = matchId.toIntOrNull()
+        if (currentMatchId == matchId && (targetLobbyGameId == null || openedLobbyGameId == targetLobbyGameId)) {
             return
         }
 
-        // Close previous game if it was a lobby game
-        currentMatchId.toIntOrNull()?.let { previousLobbyGameId ->
-            if (lobbyGamesById.containsKey(previousLobbyGameId)) {
-                getLobbyClient().closeGame(previousLobbyGameId)
-            }
+        if (currentMatchId != matchId) {
+            closeCurrentLobbyGame()
         }
 
-        if (matchId != NO_MATCH_ID && !gameCache.containsGames(matchId)) {
+        if (matchId == NO_MATCH_ID) {
+            currentMatchId = NO_MATCH_ID
+            fireGameSelected(null)
+            return
+        }
+
+        if (!gameCache.containsGames(matchId)) {
             pendingMatchId = matchId
-            matchId.toIntOrNull()?.let { lobbyGameId ->
+            targetLobbyGameId?.let { lobbyGameId ->
                 val game = lobbyGamesById[lobbyGameId] ?: return@let
                 val myPlayerName = getLobbyClient().myPlayerName()
                 when (game.getState(myPlayerName)) {
-                    Game.STATE_CAN_PLAY -> getLobbyClient().openGame(lobbyGameId)
+                    Game.STATE_CAN_PLAY -> openLobbyGame(lobbyGameId)
                     Game.STATE_CAN_LEAVE -> {
-                        // This is a game I am in, but it is not full (e.g. waiting for an opponent).
-                        // We convert the Lobby Game to our internal GameData format and save it to cache.
-                        // Then we re-select the game, which will now find it in cache and proceed with the selection.
-                        saveToCache(game.toNewGameData(gameDatas, getLobbyClient()))
-                        selectGame(matchId)
+                        // Game is waiting for an opponent. Do not convert or cache incomplete GameData.
                     }
                     Game.STATE_CAN_JOIN -> getLobbyClient().joinGame(lobbyGameId)
                 }
@@ -172,18 +206,14 @@ abstract class GameRepository(
 
         currentMatchId = matchId
 
-        // If it's a lobby game, we need to call playGame to receive updates (even if it's already in cache)
-        currentMatchId.toIntOrNull()?.let { lobbyGameId ->
+        // If it's a lobby game, we need to call openGame to receive updates (even if it's already in cache)
+        targetLobbyGameId?.let { lobbyGameId ->
             if (lobbyGamesById.containsKey(lobbyGameId)) {
-                getLobbyClient().openGame(lobbyGameId)
+                openLobbyGame(lobbyGameId)
             }
         }
 
-        if (matchId == NO_MATCH_ID) {
-            fireGameSelected(null)
-        } else {
-            fireGameSelected(gameCache.gamesMap[matchId])
-        }
+        fireGameSelected(gameCache.gamesMap[matchId])
     }
 
     fun addGameListListener(listener: GameListListener) {
@@ -263,39 +293,66 @@ abstract class GameRepository(
     }
 
     override fun onAddOrUpdateLobbyGame(game: Game) {
+        log("onAddOrUpdateLobbyGame: ${game.id}")
         // Filter out games that I can't join or I am not a participant of.
         val myPlayerName = getLobbyClient().myPlayerName()
         if (!game.isJoinable(myPlayerName) && !game.isMyGame(myPlayerName)) {
+            val removed = lobbyGamesById.remove(game.id) != null
+            if (removed) {
+                removeFromCache(game.id.toString())
+                if (currentMatchId == game.id.toString()) {
+                    closeCurrentLobbyGame()
+                    selectGame(NO_MATCH_ID)
+                }
+                fireGameListChanged()
+            }
             return
         }
 
         lobbyGamesById[game.id] = game
         fireGameListChanged()
 
-        val isReadyToPlay = game.getState(myPlayerName) == Game.STATE_CAN_PLAY
-        val isAwaitingSelection = waitingForCreatedGame || pendingMatchId == game.id.toString()
-        if (isReadyToPlay && isAwaitingSelection) {
+        // When a newly created game is confirmed by the lobby, select it
+        if (waitingForCreatedGame && game.isMyGame(myPlayerName)) {
             waitingForCreatedGame = false
             selectGame(game.id.toString())
+            return
         }
 
-        if (currentMatchId == game.id.toString()) {
-            getLobbyClient().openGame(game.id)
+        // If this game was pending selection or is currently active and just became ready to play, select it
+        val isReadyToPlay = game.getState(myPlayerName) == Game.STATE_CAN_PLAY
+        val isCurrentOrPending = currentMatchId == game.id.toString() || pendingMatchId == game.id.toString()
+        if (isReadyToPlay && isCurrentOrPending && openedLobbyGameId != game.id) {
+            selectGame(game.id.toString())
         }
     }
 
+    override fun onRemoveLobbyGame(gameId: Int) {
+        log("onRemoveLobbyGame: $gameId")
+        lobbyGamesById.remove(gameId)
+        removeFromCache(gameId.toString())
+        if (currentMatchId == gameId.toString()) {
+            closeCurrentLobbyGame()
+            selectGame(NO_MATCH_ID)
+        }
+        fireGameListChanged()
+    }
+
     override fun onLobbyGameDataChanged(gameId: Int, gameDataBytes: ByteArray?) {
+        log("onLobbyGameDataChanged $gameId")
         val game = lobbyGamesById[gameId] ?: return
 
         var gameData: GameData? = null
         if (gameDataBytes != null && gameDataBytes.isNotEmpty()) {
-            gameData = fillLocalStates(GameData.parseFrom(gameDataBytes).toBuilder(), game.whosTurn).build()
-        } else if (game.players.firstOrNull()?.toString() == getLobbyClient().myPlayerName()) {
+            val parsed = GameData.parseFrom(gameDataBytes)
+            gameData = fillLocalStates(parsed.toBuilder()).build()
+        } else if (game.players.size >= 2 && game.firstPlayerName() == getLobbyClient().myPlayerName()) {
             gameData = game.toNewGameData(gameDatas, getLobbyClient())
         }
 
         if (gameData != null) {
             saveToCache(gameData, forceOverwrite = true)
+            forceCacheRefresh()
             if (pendingMatchId == game.id.toString()) {
                 pendingMatchId = null
                 selectGame(gameData.matchId)
@@ -310,9 +367,7 @@ abstract class GameRepository(
         var changed = false
         gameCache.gamesMap.forEach { (matchId, gameData) ->
             if (gameDatas.isRemoteGame(gameData)) {
-                val lobbyGameId = matchId.toIntOrNull()
-                val game = lobbyGameId?.let { lobbyGamesById[it] }
-                val updatedGameData = fillLocalStates(gameData.toBuilder(), game?.whosTurn).build()
+                val updatedGameData = fillLocalStates(gameData.toBuilder()).build()
                 if (updatedGameData != gameData) {
                     gameCache.putGames(matchId, updatedGameData)
                     changed = true
@@ -334,7 +389,7 @@ abstract class GameRepository(
         gameListlisteners.forEach { it.onServerError(message) }
     }
 
-    private fun fillLocalStates(gameData: GameData.Builder, whosTurn: String? = null): GameData.Builder {
+    private fun fillLocalStates(gameData: GameData.Builder): GameData.Builder {
         val myPlayerName = getLobbyClient().myPlayerName()
         val iAmBlack = gameData.gameConfiguration.black.id == myPlayerName
 
@@ -347,14 +402,9 @@ abstract class GameRepository(
         if (!iAmBlack && whitePlayer.id.isEmpty()) {
             whitePlayer.id = myPlayerName
             whitePlayer.name = myPlayerName
-        }
-
-        if (!whosTurn.isNullOrEmpty()) {
-            if (whosTurn == gameConfiguration.black.id || whosTurn == gameConfiguration.black.name) {
-                gameData.turn = PlayGameData.Color.BLACK
-            } else if (whosTurn == gameConfiguration.white.id || whosTurn == gameConfiguration.white.name) {
-                gameData.turn = PlayGameData.Color.WHITE
-            }
+        } else if (whitePlayer.id.isEmpty()) {
+            whitePlayer.id = "opponent"
+            whitePlayer.name = "opponent"
         }
 
         return gameData
@@ -378,12 +428,17 @@ interface GameSelectionListener {
     fun gameSelectionPending(matchId: String) {}
 }
 
+fun Game.firstPlayerName(): String? {
+    return whosTurn ?: players.minOfOrNull { it.toString() }
+}
+
 fun Game.toNewGameData(gameDatas: GameDatas, lobbyClient: LobbyClient): GameData {
-    val black: String? = players.firstOrNull()?.toString()
-    val white = players.firstOrNull { it.toString() != black }?.toString()
+    val firstPlayer = firstPlayerName()
+    val black: String? = firstPlayer
+    val white = players.firstOrNull { it.toString() != black }?.toString() ?: ""
     val myPlayerName = lobbyClient.myPlayerName()
     val blackPlayer = black?.let { gameDatas.createGamePlayer(it, it, it == myPlayerName) }
-    val whitePlayer = white?.let { gameDatas.createGamePlayer(it, it, it == myPlayerName) }
+    val whitePlayer = gameDatas.createGamePlayer(white, white, white == myPlayerName)
     return gameDatas.createNewGameData(
         id.toString(),
         PlayGameData.GameType.REMOTE,
