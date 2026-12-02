@@ -45,7 +45,7 @@ class GameRepositoryTest {
       }
 
       override fun onAddOrUpdateLobbyGame(game: Game) {
-        TODO("Not yet implemented")
+        lobbyGamesById[game.id] = game
       }
     }
   }
@@ -68,6 +68,28 @@ class GameRepositoryTest {
 
     assertThat(gameCache.gamesMap.get("pizza")).isEqualTo(localGame)
     verify(gameRepositoryImplementationDelegate).forceCacheRefresh()
+  }
+
+  @Test
+  fun createNewLocalGame_andSelectGame_worksEndToEnd() {
+    val selectionListener = mock(GameSelectionListener::class.java)
+    gameRepository.addGameSelectionListener(selectionListener)
+
+    val localGame = gameRepository.createNewLocalGame()
+
+    assertThat(localGame.matchId).isEqualTo("local")
+    assertThat(localGame.gameConfiguration.gameType).isEqualTo(PlayGameData.GameType.LOCAL)
+    assertThat(localGame.gameConfiguration.black.isLocal).isTrue()
+    assertThat(localGame.gameConfiguration.white.isLocal).isTrue()
+    assertThat(localGame.gameConfiguration.black.id).isNotEmpty()
+    assertThat(localGame.gameConfiguration.white.id).isNotEmpty()
+    assertThat(gameCache.gamesMap.get("local")).isNotNull()
+    verify(analytics).gameCreated(localGame)
+    verify(gameRepositoryImplementationDelegate, atLeastOnce()).forceCacheRefresh()
+
+    gameRepository.selectGame("local")
+    verify(selectionListener).gameSelected(localGame)
+    assertThat(gameRepository.currentMatchId).isEqualTo("local")
   }
 
   @Test
@@ -97,6 +119,89 @@ class GameRepositoryTest {
     // Verify it was caches but NOT published
     assertThat(gameCache.gamesMap.get("123")).isEqualTo(remoteGame)
     verify(gameRepositoryImplementationDelegate).forceCacheRefresh()
+  }
+
+  @Test
+  fun leaveGame_callsLobbyClient_removesFromCache_andNotifiesListeners() {
+    val black = gameDatas.createGamePlayer("pipo", "player1", true)
+    val white = gameDatas.createGamePlayer("bimbo", "player2", false)
+    val game = gameDatas.createNewGameData("123", PlayGameData.GameType.REMOTE, black, white)
+    gameCache.putGames("123", game)
+
+    val gameListListener = mock(GameListListener::class.java)
+    gameRepository.addGameListListener(gameListListener)
+    reset(gameListListener)
+
+    gameRepository.leaveGame("123")
+
+    verify(lobbyClient).leaveGame(123)
+    assertThat(gameCache.gamesMap.get("123")).isNull()
+    verify(gameRepositoryImplementationDelegate).forceCacheRefresh()
+    verify(gameListListener).gameListChanged()
+  }
+
+  @Test
+  fun onRemoveLobbyGame_removesFromCache_andNotifiesListeners() {
+    val black = gameDatas.createGamePlayer("pipo", "player1", true)
+    val white = gameDatas.createGamePlayer("bimbo", "player2", false)
+    val game = gameDatas.createNewGameData("123", PlayGameData.GameType.REMOTE, black, white)
+    gameCache.putGames("123", game)
+
+    val gameListListener = mock(GameListListener::class.java)
+    gameRepository.addGameListListener(gameListListener)
+    reset(gameListListener)
+
+    gameRepository.onRemoveLobbyGame(123)
+
+    assertThat(gameCache.gamesMap.get("123")).isNull()
+    verify(gameRepositoryImplementationDelegate).forceCacheRefresh()
+    verify(gameListListener).gameListChanged()
+  }
+
+  @Test
+  fun toNewGameData_alwaysPopulatesWhitePlayerWithValidId() {
+    val game = Game("test", "", 2, 0).apply {
+      id = 123
+      players = setOf(net.yura.lobby.model.Player("Alice", 1), net.yura.lobby.model.Player("Bob", 1))
+    }
+    `when`(lobbyClient.myPlayerName()).thenReturn("Alice")
+
+    val gameData = game.toNewGameData(gameDatas, lobbyClient)
+
+    verify(lobbyClient).myPlayerName()
+    assertThat(gameData.gameConfiguration.hasBlack()).isTrue()
+    assertThat(gameData.gameConfiguration.hasWhite()).isTrue()
+    assertThat(gameData.gameConfiguration.white.id).isNotEmpty()
+    assertThat(gameData.gameConfiguration.black.id).isNotEmpty()
+  }
+
+  @Test
+  fun firstPlayerName_prefersWhosTurnThenDeterministicSort() {
+    val game = Game("test", "", 2, 0).apply {
+      players = setOf(net.yura.lobby.model.Player("Zach", 1), net.yura.lobby.model.Player("Alice", 1))
+    }
+    assertThat(game.firstPlayerName()).isEqualTo("Alice")
+
+    game.whosTurn = "Zach"
+    assertThat(game.firstPlayerName()).isEqualTo("Zach")
+  }
+
+  @Test
+  fun selectGame_stateCanLeave_doesNotCacheIncompleteGameData() {
+    val game = Game("Alice's new Game", "", 2, 0).apply {
+      id = 456
+      players = setOf(net.yura.lobby.model.Player("Alice", 1))
+    }
+    `when`(lobbyClient.myPlayerName()).thenReturn("Alice")
+    val selectionListener = mock(GameSelectionListener::class.java)
+    gameRepository.addGameSelectionListener(selectionListener)
+
+    gameRepository.onAddOrUpdateLobbyGame(game)
+    gameRepository.selectGame("456")
+
+    verify(lobbyClient).myPlayerName()
+    assertThat(gameCache.gamesMap.get("456")).isNull()
+    verify(selectionListener).gameSelectionPending("456")
   }
 
   private fun safeAnyString(): String {

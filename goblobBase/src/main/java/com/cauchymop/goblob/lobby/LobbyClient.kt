@@ -14,6 +14,9 @@ import net.yura.lobby.model.GameType
 import net.yura.lobby.model.Player
 import java.util.concurrent.ConcurrentHashMap
 
+private const val PREFIX_LOGIN_ERROR = "login error:"
+private const val PREFIX_SERVER_ERROR = "server error:"
+
 @OptIn(FlowPreview::class)
 class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient {
 
@@ -65,8 +68,14 @@ class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient 
     }
 
     fun setGoogleLogin(email: String, idToken: String) {
+        println("OLIVIER: setGoogleLogin(email:$email, idToken:$idToken)")
         mycom.setEmail(email)
         mycom.setOAuthToken("googleIdToken", idToken)
+    }
+
+    fun setNick(nick: String) {
+        println("OLIVIER: setNick $nick")
+        mycom.setNick(nick)
     }
 
     fun openGame(gameId: Int) {
@@ -98,6 +107,7 @@ class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient 
 
     override fun connected() {
         println("OLIVIER: connected!")
+        listeners.forEach { it.onConnected() }
         mycom.getGameTypes()
     }
 
@@ -110,7 +120,25 @@ class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient 
     }
 
     override fun error(msg: String) {
-        println("OLIVIER: error: $msg")
+        // LobbyCom funnels both COMMAND_LOGIN_ERROR ("login error: ...") and
+        // COMMAND_SERVER_ERROR ("server error: ...") into this single method.
+        // We strip the prefix and route login errors to onAuthError, and general errors to onServerError.
+        val trimmed = msg.trim()
+        val lower = trimmed.lowercase()
+
+        when {
+            lower.startsWith(PREFIX_LOGIN_ERROR) -> {
+                val detail = trimmed.substring(PREFIX_LOGIN_ERROR.length).trim()
+                listeners.forEach { it.onAuthError(detail.ifEmpty { trimmed }) }
+            }
+            lower.startsWith(PREFIX_SERVER_ERROR) -> {
+                val detail = trimmed.substring(PREFIX_SERVER_ERROR.length).trim()
+                listeners.forEach { it.onServerError(detail.ifEmpty { trimmed }) }
+            }
+            else -> {
+                listeners.forEach { it.onServerError(trimmed) }
+            }
+        }
     }
 
     override fun ping(time: Long) {
@@ -144,6 +172,9 @@ class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient 
         println("removeGame $gameId")
         games.remove(gameId)
         _gamesFlow.tryEmit(Unit)
+        listeners.forEach {
+            it.onRemoveLobbyGame(gameId)
+        }
     }
 
     override fun gameStarted(p0: Int) {
@@ -204,7 +235,11 @@ class LobbyClient(uuid: String, appName: String, version: String) : LobbyClient 
 
 interface LobbyClientListener {
     fun onAddOrUpdateLobbyGame(game: Game)
+    fun onRemoveLobbyGame(gameId: Int) {}
     fun onLobbyGameDataChanged(gameId: Int, gameDataBytes: ByteArray?)
     fun onGameTypeReceived() {}
+    fun onConnected() {}
+    fun onAuthError(message: String) {}
+    fun onServerError(message: String) {}
     fun onLoggedIn(userName: String)
 }
